@@ -7,7 +7,7 @@ name = "cordslite"
 dynamic = ["version"]
 description = ""
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "Apache-2.0"
 authors = [{name = "Nathan Cooper", email = "nathanacooper@proton.me"}]
 keywords = ['nbdev']
@@ -39,6 +39,7 @@ version = {attr = "cordslite.__version__"}
 include = ["cordslite"]
 
 [tool.nbdev]
+to_meta = ["export"]
 allowed_metadata_keys = ['solveit']
 allowed_cell_metadata_keys = ['solveit_ai']
 

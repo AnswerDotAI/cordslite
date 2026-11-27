@@ -1,47 +1,35 @@
-# NB: this file is designed for an LLM reader, not a human. Add it to your LLM's context and ask it to explain.
-"""Read-only access to Discord through cordslite. Covers connecting, opening a guild, finding your way around its channels, searching messages, reading threads, and fetching attachments.
+r"""Minimal async Discord library: REST API (`DiscordClient`), WebSocket gateway (`GatewayClient`), command-routing `Bot`, and voice recording/playback.
 
 notation: /why
 
-- read-only: never call a write method (`send`, `typing`, `delete`, `delete_message`, `bulk_delete`, `search_and_delete_all`, `create_dm`, `create_thread`, `create_webhook`)
-- `dc = DiscordClient()`; `gld = await dc.guild(guild_id)`; ID unknown: `await dc.guilds()`
+Acting on a user's Discord account: MUST read `doc(cordslite.guidance)` (read-only by default; sandboxed hosts permit read methods only).
 
-## Guild layout
+- auth: `DISCORD_BOT_TOKEN` env var; `dc = DiscordClient()`; `gld = await dc.guild(guild_id)`; ID unknown: `await dc.guilds()`
+
+### Guild layout and messages (REST)
 
 - start: `print(await gld.tree())`; topics hint where a conversation belongs, not exhaustively
 - repeated lookups: map `await gld.channels()` by name or ID; `parent_id`: category; kinds: `ch.is_text`, `cordslite.core.ChannelType`
 - threads: channels, absent from `gld.channels()`; any by ID: `await dc.thread(id)`; unknown `channel_id`: probably a thread
-
-## Messages
-
 - search: newest first; prefer `'YYYY-MM-DD'` dates to snowflakes (clearer); hits are candidates    /can miss messages, give thin snippets, rank recent weak hits first
 - `ch.search` skips that channel's threads: replies matter → `nothread=False`, or search guild
 - complete history: `await ch.messages()`; answer depends on replies, decisions or order: read around hits (`await msg.around()`, `.before()`, `.after()`)    /snippets lack context
-- `msg.content`: mentions as `@username`; `msg.raw_content`: Discord syntax
-- timestamps: strings; sort by `timestamp` before describing a sequence
-- bots: `m.author.is_bot`
+- `msg.content`: mentions as `@username`; `msg.raw_content`: Discord syntax; timestamps: strings (sort by `timestamp` before describing order); bots: `m.author.is_bot`
 - `msg.attachments`: `filename`, `size`, `content_type`, `url`; `await att.fetch()` only when bytes are needed
+- writes (outside read-only sandboxes): `ch.send`, `ch.typing`, `ch.create_thread`, `ch.create_webhook`, `dc.create_dm`, `msg.delete`, `ch.delete_message`, `ch.bulk_delete`, `ch.search_and_delete_all`
 
-## Tasks
+### Gateway, bot, and voice
 
-- catching up: guild `search_all(after='YYYY-MM-DD')`, filter locally → busiest channels via `ch.messages`; every channel only if search falls short
-- where X was discussed: guild search, most specific term first → synonyms, abbreviations, usernames, filenames, error strings, URLs, likely channels; read around important hits
-- what X said about Y: X's `author_id` (`await gld.find_member(name)`) + topic → topic alone    /others may quote or reply to X
-- a file: `has='file'` or `has='image'` + likely filenames or topic; check metadata before fetching
-
-## Reporting
-
-- cite each supporting message: markdown link to `msg.url` (guilds, channels: `.url` too), with date, author, channel
-- summarise; quote only short fragments where wording matters
-- thin evidence: say what you searched (terms, dates, channels, people, attachment filters)    /no result ≠ never happened
+- gateway (`cordslite.gateway`): `intents = Intent.GUILDS | Intent.GUILD_MESSAGES | Intent.MESSAGE_CONTENT`; `gc = GatewayClient(intents, dc)`; `await gc.start()`; `gc.on('MESSAGE_CREATE', handler)`; `await gc.stop()`
+- bot (`cordslite.bot`, requires `cordslite[voice]`): `bot = Bot(intents)`; `@bot.cmd` registers `!name` commands (`async def echo(msg, args)`); `@bot.on_error` handles command errors (also stored in `bot.errors`)
+- voice (`cordslite.voice`, requires `cordslite[voice]`): `vc = await bot.join_voice(vch)`; `vc.start_recording(path=...)` / `await vc.stop_recording()`; `await bot.leave_voice()`
 """
-from fastcore.utils import patch
+
 from pyskills.core import allow
-from cordslite.core import (Attachment, Channel, Channels, DiscordClient, 
+from cordslite.core import (Attachment, Channel, Channels, DiscordClient,
                             Guild, Message, Messages)
 
-__all__ = [ 'DiscordClient', 'Guild', 'Channel', 'Channels', 'Message', 'Messages',
-            'Attachment']
+__all__ = ['DiscordClient', 'Guild', 'Channel', 'Channels', 'Message', 'Messages', 'Attachment']
 
 allow(DiscordClient.__init__,
       {DiscordClient: ['channel', 'thread', 'guild', 'guilds'],
