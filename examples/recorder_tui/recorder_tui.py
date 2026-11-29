@@ -12,10 +12,7 @@
 Usage:
     uv run recorder_tui.py
 
-Set DISCORD_BOT_TOKEN first; ffmpeg must be on PATH. Browse to a voice channel
-(occupants shown live), press Enter to join + record, `s` to stop, `m` to
-toggle mixing, `q` to quit. The input at the bottom is the output path
-template: {guild}, {channel}, and {ts} are filled in when recording starts.
+Set DISCORD_BOT_TOKEN first; ffmpeg must be on PATH. Browse to a voice channel (occupants shown live), press Enter to join + record, `s` to stop, `m` to toggle mixing, `q` to quit. The input at the bottom is the output path template: {guild}, {channel}, and {ts} are filled in when recording starts.
 """
 
 import asyncio, re, time
