@@ -29,22 +29,26 @@ voice = ["davey", "ffmpeg-python>=0.2.0", "opuslib-next>=1.1.5", "pynacl>=1.6.2"
 Repository = "https://github.com/AnswerDotAI/cordslite"
 Documentation = "https://AnswerDotAI.github.io/cordslite/"
 
-[project.entry-points.nbdev]
-cordslite = "cordslite._modidx:d"
-
 [tool.setuptools.dynamic]
 version = {attr = "cordslite.__version__"}
 
 [tool.setuptools.packages.find]
 include = ["cordslite"]
 
-[tool.nbdev]
-to_meta = ["export"]
-allowed_metadata_keys = ['solveit']
-allowed_cell_metadata_keys = ['solveit_ai']
-
+[tool.fastship]
+to-meta = ["export"]
+allowed-metadata-keys = ['solveit']
+allowed-cell-metadata-keys = ['solveit_ai']
+math = "dollars"
+title = "cordslite"
+site-url = "https://AnswerDotAI.github.io/cordslite"
+open-graph = true
+twitter-card = true
+toc = true
 [project.entry-points.pyskills]
 "cordslite.skill" = "cordslite.skill"
 
+[project.entry-points.fastship]
+cordslite = "cordslite._modidx:d"
 [tool.chkstyle]
 skip_paths = ["_modidx.py"]
