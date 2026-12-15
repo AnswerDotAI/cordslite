@@ -148,8 +148,9 @@ async def channel(self:DiscordClient, channel_id, use_user=False): return Channe
 
 # %% #461bcb8b
 class Message(DiscordObject):
-    def __init__(self, data, dobj):
+    def __init__(self, data, dobj, use_user=False):
         super().__init__(data, dobj)
+        self._use_user = use_user
         self.raw_content = self.get('content', '')
         mentions = {m['id']: m['username'] for m in data.get('mentions', [])}
         def repl(m): return f"@{mentions.get(m.group(1), 'unknown')}"
@@ -162,7 +163,7 @@ class Message(DiscordObject):
 
     @property
     async def channel(self):
-        if not hasattr(self, '_ch'): self._ch = Channel(await self('GET', f'/channels/{self.channel_id}'), self._client)
+        if not hasattr(self, '_ch'): self._ch = Channel(await self('GET', f'/channels/{self.channel_id}', use_user=self._use_user), self._client)
         return self._ch
 
 class Messages(list):
@@ -177,23 +178,23 @@ async def messages(self:Channel, limit=50, before=UNSET, after=UNSET, around=UNS
 
     def mid(x): return x.id if isinstance(x, Message) else x
     data = await self('GET', f'/channels/{self.id}/messages', limit=limit, before=mid(before), after=mid(after), around=mid(around), use_user=use_user)
-    return self.coll('Message', reversed(data))
+    return Messages(Message(d, self, use_user=use_user) for d in reversed(data))
 
 # %% #a0695db1
 @patch
 async def before(self:Message, limit=5):
     "Fetch messages before this message in the same channel/thread."
-    return await (await self.channel).messages(before=self, limit=limit)
+    return await (await self.channel).messages(before=self, limit=limit, use_user=self._use_user)
 
 @patch
 async def after(self:Message, limit=5):
     "Fetch messages after this message in the same channel/thread."
-    return await (await self.channel).messages(after=self, limit=limit)
+    return await (await self.channel).messages(after=self, limit=limit, use_user=self._use_user)
 
 @patch
 async def around(self:Message, limit=11):
     "Fetch messages around this message in the same channel/thread."
-    return await (await self.channel).messages(around=self, limit=limit)
+    return await (await self.channel).messages(around=self, limit=limit, use_user=self._use_user)
 
 # %% #4a8fbfdb
 DISCORD_WEB = 'https://discord.com/channels'
@@ -206,7 +207,8 @@ def url(self:Channel): return f'{DISCORD_WEB}/{self.get("guild_id") or "@me"}/{s
 
 @patch(as_prop=True)
 def url(self:Message):
-    gid = self.get('guild_id') or self._parent.get('guild_id') or (self._parent.id if isinstance(self._parent, Guild) else '@me')
+    p = self._parent
+    gid = self.get('guild_id') or (p.get('guild_id') if isinstance(p, dict) else None) or (p.id if isinstance(p, Guild) else '@me')
     return f'{DISCORD_WEB}/{gid}/{self.channel_id}/{self.id}'
 
 # %% #e589948c
@@ -320,6 +322,13 @@ async def create_dm(self:DiscordClient, user_id):
 async def dms(self:DiscordClient):
     "The account's open DM and group DM channels; needs a user token"
     return Channels(Channel(d, self) for d in await self._req('GET', '/users/@me/channels', use_user=True))
+
+# %% #175702b5
+@patch
+async def saved_messages(self:DiscordClient):
+    "The account's saved (bookmarked) messages, newest saved first; needs a user token"
+    res = (await self._req('GET', '/users/@me/saved-messages', use_user=True)).get('results', [])
+    return Messages(Message({**r.get('save_data', {}), **m}, self, use_user=True) for r in res if (m := r.get('message')))
 
 # %% #66bb1704
 class User(DiscordObject):
