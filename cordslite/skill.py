@@ -4,7 +4,7 @@ notation: /why
 
 Acting on a user's Discord account: MUST read `doc(cordslite.guidance)` (read-only by default; sandboxed hosts permit read methods only).
 
-- auth: `DISCORD_BOT_TOKEN` env var; `dc = DiscordClient()`; `gld = await dc.guild(guild_id)`; ID unknown: `await dc.guilds()`
+- auth: `DISCORD_BOT_TOKEN` (or `DISCORD_USER_TOKEN`); `dc = DiscordClient()`; `gld = await dc.guild(guild_id)`; ID unknown: `await dc.guilds()`
 
 ### Guild layout and messages (REST)
 
@@ -16,6 +16,7 @@ Acting on a user's Discord account: MUST read `doc(cordslite.guidance)` (read-on
 - complete history: `await ch.messages()`; answer depends on replies, decisions or order: read around hits (`await msg.around()`, `.before()`, `.after()`)    /snippets lack context
 - `msg.content`: mentions as `@username`; `msg.raw_content`: Discord syntax; timestamps: strings (sort by `timestamp` before describing order); bots: `m.author.is_bot`
 - `msg.attachments`: `filename`, `size`, `content_type`, `url`; `await att.fetch()` only when bytes are needed
+- bookmarks: `await dc.saved_messages()` (user token); newest saved first; adds `saved_at`, `due_at`, `notes`; deleted/inaccessible skipped
 - writes (outside read-only sandboxes): `ch.send`, `ch.typing`, `ch.create_thread`, `ch.create_webhook`, `dc.create_dm`, `msg.delete`, `ch.delete_message`, `ch.bulk_delete`, `ch.search_and_delete_all`
 
 ### Gateway, bot, and voice
@@ -32,7 +33,7 @@ from cordslite.core import (Attachment, Channel, Channels, DiscordClient,
 __all__ = ['DiscordClient', 'Guild', 'Channel', 'Channels', 'Message', 'Messages', 'Attachment']
 
 allow(DiscordClient.__init__,
-      {DiscordClient: ['channel', 'thread', 'guild', 'guilds'],
+      {DiscordClient: ['channel', 'thread', 'guild', 'guilds', 'saved_messages'],
        Guild: ['channels', 'search', 'search_all', 'find_member', 'members', 'tree', 'threads', 'url'],
        Channel: ['messages', 'search', 'search_all', 'threads', 'url'],
        Message: ['before', 'after', 'around', 'attachments', 'url'],
