@@ -4,7 +4,6 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cordslite"
-dynamic = ["version"]
 description = ""
 readme = "README.md"
 requires-python = ">=3.11"
@@ -20,6 +19,7 @@ dependencies = [
     "httpx2",
     "websockets",
 ]
+version = "0.2.5"
 
 [project.optional-dependencies]
 dev = ['numpy', 'cordslite[voice]']
@@ -28,9 +28,6 @@ voice = ["davey", "ffmpeg-python>=0.2.0", "opuslib-next>=1.1.5", "pynacl>=1.6.2"
 [project.urls]
 Repository = "https://github.com/AnswerDotAI/cordslite"
 Documentation = "https://AnswerDotAI.github.io/cordslite/"
-
-[tool.setuptools.dynamic]
-version = {attr = "cordslite.__version__"}
 
 [tool.setuptools.packages.find]
 include = ["cordslite"]
