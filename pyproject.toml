@@ -19,7 +19,7 @@ dependencies = [
     "httpx2",
     "websockets",
 ]
-version = "0.2.5"
+version = "0.2.6"
 
 [project.optional-dependencies]
 dev = ['numpy', 'cordslite[voice]']
