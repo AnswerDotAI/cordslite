@@ -51,10 +51,10 @@ async def _req(self:DiscordClient, method, path, data=None, files=None, use_user
         headers = {'Authorization': self.user_token}
     if method=='GET': params,json = kw,None
     else: params,json = None,kw
-    r = await self.cli.request(method, path, data=data, files=files, params=params, json=json, headers=headers)
-    if r.status_code == 429:
+    while True:
+        r = await self.cli.request(method, path, data=data, files=files, params=params, json=json, headers=headers)
+        if r.status_code != 429: break
         await asyncio.sleep(float(r.headers.get('Retry-After', 1))+0.1)
-        return await self._req(method, path, use_user=use_user, **kw)
     if r.status_code >= 400:
         try: d = r.json()
         except Exception: d = {}
@@ -241,8 +241,8 @@ async def _search(
     if after and not str(after).isdigit(): after = date2snowflake(after)
     r = await obj('GET', path, use_user=use_user, content=content, author_id=author_id, channel_id=channel_id,
         mentions=mentions, has=has, min_id=after, max_id=before, pinned=pinned, sort_by=sort_by, sort_order=sort_order, offset=offset, limit=limit)
-    msgs = [m[0] for m in r['messages'] if not (nothread and channel_id and m[0]['channel_id'] not in listify(channel_id))]
-    return obj.coll('Message', msgs)
+    channels = set(listify(channel_id)) if nothread and channel_id else None
+    return Messages(Message(m[0], obj, use_user) for m in r['messages'] if not channels or m[0]['channel_id'] in channels)
 
 @patch
 @delegates(_search)
@@ -336,11 +336,10 @@ class User(DiscordObject):
 
 class Member(DiscordObject):
     def __repr__(self):
-        name = self.nick or self.user['username']
-        return f"Member(id={self.user['id']}, name={name!r}, joined={self.joined_at[:10]})"
+        return f"Member(id={self.user['id']}, name={self.display_name!r}, joined={self.joined_at[:10]})"
 
 class Members(list):
-    def _repr_html_(self): return html_table(self, ("ID", "Name", "Joined", "Roles"), lambda m: (m.user['id'], m.nick or m.user['username'], m.joined_at[:10], len(m.roles)))
+    def _repr_html_(self): return html_table(self, ("ID", "Name", "Joined", "Roles"), lambda m: (m.user['id'], m.display_name, m.joined_at[:10], len(m.roles)))
 
 @patch
 async def members(self:Guild, limit=100):
@@ -349,7 +348,7 @@ async def members(self:Guild, limit=100):
 
 # %% #eb734677
 @patch(as_prop=True)
-def display_name(self:Member): return self.nick or self.user.get('global_name') or self.user['username']
+def display_name(self:Member): return self.get('nick') or self.user.get('global_name') or self.user['username']
 
 # %% #9f04c635
 @patch
@@ -372,7 +371,7 @@ def mentions(self:Message): return [User(u, self._client) for u in self.get('men
 @patch(as_prop=True)
 def referenced(self:Message):
     ref = self.get('referenced_message')
-    return Message(ref, self._parent) if ref else None
+    return Message(ref, self._parent, self._use_user) if ref else None
 
 # %% #1a8f4ba5
 def lbl(ch):

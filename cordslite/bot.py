@@ -23,7 +23,7 @@ class Bot:
         self.gc = GatewayClient(intents, self.dc)
         self.cmds = {}
         self.errors = []
-        self._on_err = None
+        self.vc = self._on_err = None
 
     def cmd(self, f):
         "Register a command handler — function name becomes !name"
@@ -49,7 +49,7 @@ class Bot:
         self.gc.on('MESSAGE_CREATE', self._on_msg)
 
     async def stop(self): await self.gc.stop()
-    def __repr__(self): return f"Bot(cmds={list(self.cmds.keys())})"
+    def __repr__(self): return f"Bot(cmds={list(self.cmds)})"
 
 # %% #14ea3e49
 @patch

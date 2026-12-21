@@ -46,6 +46,7 @@ class GatewayClient:
         self.intents,self.dc = intents,client
         self.token = token or client.token
         self.ws = self.hb_int = self.session_id = self.seq = None
+        self._listen_task = self._hb_task = None
         self.running = False
         self._tries = 0
         gw_info = httpx2.get(f'{client.base_url}/gateway/bot', headers={'Authorization': f'Bot {self.token}'}).json()
@@ -77,12 +78,12 @@ evt_typs = dict(MESSAGE_CREATE=Message, MESSAGE_UPDATE=Message, MESSAGE_DELETE=M
 class Event(DiscordObject):
     def __init__(self, data, client):
         super().__init__(data, client)
-        typ = evt_typs.get(self.t)
-        self.d = typ(self.d, client) if typ else self.d
+        typ = evt_typs.get(self.type)
+        if typ: self.d = typ(self.d, client)
     @property
-    def type(self): return self.t
+    def type(self): return self.get('t')
     @property
-    def seq(self): return self.s
+    def seq(self): return self.get('s')
     def __repr__(self): return f"Event({self.op=}, {self.type=}, {self.seq=})"
 
 @patch
@@ -94,7 +95,7 @@ async def send(self:websockets.asyncio.client.ClientConnection, msg, **kw):
 @patch
 async def recv_evt(self:GatewayClient):
     data = json.loads(await self.ws.recv())
-    if data.get('op') == 0 and data.get('s'): self.seq,self._tries = data['s'],0
+    if data.get('op') == 0 and data.get('s') is not None: self.seq,self._tries = data['s'],0
     return Event(data, self.dc)
 
 # %% #34218c7b
@@ -102,21 +103,24 @@ async def recv_evt(self:GatewayClient):
 def on(self:GatewayClient, event_type, handler): self.handlers[event_type] = handler
 
 # %% #fa026ae6
-@patch
-async def _hb(self:GatewayClient):
-    await asyncio.sleep(self.hb_int / 1_000 * random.random()) # jitter
-    while self.running:
-        self._got_ack = False
-        try: await self.ws.send(Op.heartbeat(self.seq))
-        except Exception: return
-        await asyncio.sleep(self.hb_int / 1_000)
-        if not self._got_ack: return await self.ws.close(code=4000)
+def _hb(client, interval, payload):
+    ws = client.ws
+    async def beat():
+        await asyncio.sleep(interval * random.random())
+        while client.running:
+            client._got_ack = False
+            try: await ws.send(payload())
+            except Exception: return
+            await asyncio.sleep(interval)
+            if not client._got_ack: return await ws.close(code=4000)
+    if client._hb_task: client._hb_task.cancel()
+    client._hb_task = asyncio.create_task(beat())
 
 @patch
 async def _reconnect(self:GatewayClient, resume=False):
     resume = resume and bool(self.session_id)
     code, url = (4000, self.resume_url) if resume else (1000, self.url)
-    if not resume: self.session_id = None
+    if not resume: self.session_id = self.seq = None
     try: await self.ws.close(code=code)
     except Exception: pass
     while self.running:
@@ -135,8 +139,7 @@ async def _listen(self:GatewayClient):
             if self.debug: print('DEBUG: Received Opcode:', evt.op)
             if evt.op == 10:
                 self.hb_int = evt.d['heartbeat_interval']
-                if hasattr(self, '_hb_task') and self._hb_task: self._hb_task.cancel()
-                self._hb_task = asyncio.create_task(self._hb())
+                _hb(self, self.hb_int / 1_000, lambda: Op.heartbeat(self.seq))
                 if self.session_id: await self.ws.send(Op.resume(self.token, self.session_id, self.seq))
                 else: await self.ws.send(Op.identify(self.token, self.intents))
             elif evt.op == 0 and evt.type in self.handlers: asyncio.create_task(self.handlers[evt.type](evt.d))
@@ -151,10 +154,7 @@ async def _listen(self:GatewayClient):
                 self.running = False
                 break
             await self._reconnect(resume=e.code not in (4007, 4009))
-            continue
-        except Exception as e:
-            print('gateway listen error:', repr(e))
-            continue
+        except Exception as e: print('gateway listen error:', repr(e))
 
 # %% #90eff6e7
 @patch
@@ -168,6 +168,7 @@ async def start(self:GatewayClient, debug=False):
 @patch
 async def stop(self:GatewayClient):
     self.running = False
+    self.session_id = self.seq = None
     for t in (self._hb_task, self._listen_task):
         if t: t.cancel()
     if self.ws: await self.ws.close()

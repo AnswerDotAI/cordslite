@@ -10,6 +10,7 @@ __all__ = ['spf', 'sr', 'n_chs', 'opus_silence', 'frame_bytes', 'VoiceClient', '
 # %% #91afbf71
 from .core import *
 from .gateway import *
+from .gateway import _hb
 from contextlib import suppress
 from fastcore.utils import *
 from pathlib import Path
@@ -39,7 +40,7 @@ class VoiceClient:
         self.resumed = asyncio.Event()
 
         self.ssrc_to_user = {}
-        self.decoders = {}
+        self.decoders, self.last_seq = {}, {}
         self.dave_pending_transitions = {}
         self.dave_session = None
         self.dave_protocol_version = 0
@@ -99,11 +100,9 @@ async def _join(self:VoiceClient, timeout=10):
 
 # %% #25477367
 async def _ip(trans, proto, ssrc):
-    pkt = bytearray(74)
-    pkt[0:2],pkt[2:4],pkt[4:8] = (1).to_bytes(2,'big'),(70).to_bytes(2,'big'),ssrc.to_bytes(4,'big')
-    trans.sendto(pkt)
-    r = await proto.packets.get()
-    return r[8:72].decode('utf-8').rstrip('\x00'), int.from_bytes(r[72:74], 'big')
+    trans.sendto(struct.pack('!HHI66x', 1, 70, ssrc))
+    ip, port = struct.unpack_from('!8x64sH', await proto.packets.get())
+    return ip.rstrip(b'\0').decode(), port
 
 class VoiceUDP(asyncio.DatagramProtocol):
     def __init__(self): self.packets = asyncio.Queue()
@@ -182,7 +181,7 @@ async def _handle_trans(self:VoiceClient, op, d):
     elif op == 13:  # CLIENT_DISCONNECT: a user left, drop their decode state
         uid = int(d["user_id"])
         self.decoders.pop(uid, None)
-        self.last_seq = {k:v for k,v in getattr(self, 'last_seq', {}).items() if self.ssrc_to_user.get(k) != uid}
+        self.last_seq = {k:v for k,v in self.last_seq.items() if self.ssrc_to_user.get(k) != uid}
         self.ssrc_to_user = {k:v for k,v in self.ssrc_to_user.items() if v != uid}
     elif op == 24:  # DAVE_PREPARE_EPOCH
         if d["epoch"] == 1:
@@ -200,31 +199,16 @@ async def _handle_mls(self:VoiceClient, msg):
         typ = data[0]
         res = self.dave.process_proposals(davey.ProposalsOperationType.append if typ == 0 else davey.ProposalsOperationType.revoke, data[1:])
         if isinstance(res, davey.CommitWelcome): await self.ws.send(bytes([28]) + res.commit + (res.welcome or b""))
-    elif op == 29:
+    elif op in (29, 30):
         tid = int.from_bytes(data[:2], "big")
-        self.dave.process_commit(data[2:])
-        if tid:
-            self.dave_pending_transitions[tid] = self.dave_version
-            await self.ws.send({"op": 23, "d": {"transition_id": tid}})
-    elif op == 30:
-        tid = int.from_bytes(data[:2], "big")
-        self.dave.process_welcome(data[2:])
+        if op == 29: self.dave.process_commit(data[2:])
+        else: self.dave.process_welcome(data[2:])
         if tid:
             self.dave_pending_transitions[tid] = self.dave_version
             await self.ws.send({"op": 23, "d": {"transition_id": tid}})
     elif self.debug: print("voice bin", self.v_seq, op, len(msg))
 
 # %% #96a3c508
-@patch
-async def _hb(self:VoiceClient):
-    await asyncio.sleep(self.hb_int * random.random()) # jitter
-    while self.running:
-        self._got_ack = False
-        try: await self.ws.send(Op.voice_heartbeat(self.v_seq))
-        except Exception: return
-        await asyncio.sleep(self.hb_int)
-        if not self._got_ack: return await self.ws.close(code=4000)
-
 @patch
 async def _open_ws(self:VoiceClient):
     self.ws = await websockets.connect(f"wss://{self.endpoint}/?v=8", max_size=None)
@@ -298,8 +282,7 @@ async def _listen(self:VoiceClient):
             elif op == 6: self._got_ack = True
             elif op == 8: # HELLO
                 self.hb_int = d.heartbeat_interval / 1_000
-                if self._hb_task: self._hb_task.cancel()
-                self._hb_task = asyncio.create_task(self._hb())
+                _hb(self, self.hb_int, lambda: Op.voice_heartbeat(self.v_seq))
                 if self.resuming: await self.ws.send(Op.voice_resume(self.gid, self.session_id, self.token, self.v_seq))
                 else: await self.ws.send(Op.voice_identify(self.gid, self.gc.user_id, self.session_id, self.token))
             elif op == 9:
@@ -374,14 +357,14 @@ def decode(self:VoiceClient, pkt):
     if uid is None or uid == int(self.gc.user_id): return
 
     seq = int.from_bytes(pkt[2:4], 'big')
-    self.last_seq = getattr(self, 'last_seq', {})
     prev_seq = self.last_seq.get(ssrc)
     delta = (seq - prev_seq) & 0xffff if prev_seq is not None else 1
     if delta == 0 or delta >= 0x8000: return # duplicate or late
 
-    dec = self.decoders.setdefault(uid, opuslib_next.Decoder(48000, 2))
     try: opus = self.decrypt(pkt, uid)
     except (ValueError, CryptoError): return
+    if uid not in self.decoders: self.decoders[uid] = opuslib_next.Decoder(sr, n_chs)
+    dec = self.decoders[uid]
 
     missing = delta - 1
     fill = [dec.decode(b'', spf) for _ in range(missing)] if missing <= 3 else [silence(missing * spf)]
@@ -394,14 +377,14 @@ def _write_silence(fh, n_smpls, chunk=sr * 30):
     for i in range(0, n_smpls, chunk): fh.write(silence(min(chunk, n_smpls - i)))
 
 @patch
-async def _get_proc(self:VoiceClient, uid):
+def _get_proc(self:VoiceClient, uid):
     if uid not in self._rec_procs:
         path = str(self._rec_path.with_stem(f'{self._rec_path.stem}_{uid}'))
         p = (ffmpeg.input('pipe:', f='s16le', ar=sr, ac=n_chs).output(path)
             .global_args('-nostats', '-loglevel', 'error').overwrite_output().run_async(pipe_stdin=True))
         self._rec_procs[uid] = (p, path)
         self._written[uid] = 0
-    return self._rec_procs[uid]
+    return self._rec_procs[uid][0]
 
 @patch
 async def _recv_audio(self:VoiceClient):
@@ -413,7 +396,7 @@ async def _recv_audio(self:VoiceClient):
         ssrc = int.from_bytes(pkt[8:12], 'big')
         uid = self.ssrc_to_user.get(ssrc)
         if uid is None: continue
-        p, path = await self._get_proc(uid)
+        p = self._get_proc(uid)
         pos = int((time.time() - self._rec_start) * sr)
         behind = pos - self._written[uid]
         if behind > sr // 5:
@@ -437,7 +420,7 @@ def start_recording(self:VoiceClient, path='/tmp/recording.mp3'):
     self._rec_task = asyncio.create_task(self._recv_audio())
     return path
 
-async def _wait_proc(p, timeout=None):
+async def _wait_proc(p, timeout):
     try: return await asyncio.wait_for(asyncio.to_thread(p.wait), timeout)
     except asyncio.TimeoutError:
         with suppress(Exception): p.kill()
@@ -446,13 +429,10 @@ async def _wait_proc(p, timeout=None):
 @patch
 async def mix_recording(self:VoiceClient, mix_path=None, timeout=None, **out_kw):
     "Mix the per-speaker files (all session-length, so already aligned) into one recording at `mix_path`; `out_kw` passes ffmpeg output options"
-    speaker_paths = {uid: path for uid,(p,path) in self._rec_procs.items()}
-    if not speaker_paths: return None
+    inputs = [ffmpeg.input(path) for _,path in self._rec_procs.values()]
+    if not inputs: return None
     mixed_path = str(mix_path or self._rec_path.with_stem(f'{self._rec_path.stem}_mixed'))
-    if len(speaker_paths) == 1: out = ffmpeg.input(next(iter(speaker_paths.values())))
-    else:
-        inputs = [ffmpeg.input(path) for path in speaker_paths.values()]
-        out = ffmpeg.filter(inputs, 'amix', inputs=len(inputs))
+    out = inputs[0] if len(inputs)==1 else ffmpeg.filter(inputs, 'amix', inputs=len(inputs))
     await _wait_proc(out.output(mixed_path, **out_kw).global_args('-nostats', '-loglevel', 'error').overwrite_output().run_async(), timeout)
     return mixed_path
 
