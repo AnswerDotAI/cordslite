@@ -221,7 +221,6 @@ def date2snowflake(date_str):
 
 async def _search(
     obj, # `Guild` or `Channel` that sends the request
-    path, # Search endpoint
     content=UNSET, # Text the messages contain
     author_id=UNSET, # Only messages by this user, or these users (a list)
     channel_id=UNSET, # Only messages in this channel, or these channels (a list)
@@ -239,16 +238,19 @@ async def _search(
 ):
     if before and not str(before).isdigit(): before = date2snowflake(before)
     if after and not str(after).isdigit(): after = date2snowflake(after)
+    if isinstance(obj, Channel): path,use_user = f'/channels/{obj.id}/messages/search',True
+    else: path = f'/guilds/{obj.id}/messages/search'
     r = await obj('GET', path, use_user=use_user, content=content, author_id=author_id, channel_id=channel_id,
         mentions=mentions, has=has, min_id=after, max_id=before, pinned=pinned, sort_by=sort_by, sort_order=sort_order, offset=offset, limit=limit)
+    hits = r['messages']
     channels = set(listify(channel_id)) if nothread and channel_id else None
-    return Messages(Message(m[0], obj, use_user) for m in r['messages'] if not channels or m[0]['channel_id'] in channels)
+    return Messages(Message(m[0], obj, use_user) for m in hits if not channels or m[0]['channel_id'] in channels),len(hits)
 
 @patch
 @delegates(_search)
 async def search(self:Guild, **kwargs):
     "Search guild messages"
-    return await _search(self, f'/guilds/{self.id}/messages/search', **kwargs)
+    return (await _search(self, **kwargs))[0]
 
 # %% #44642992
 @patch
@@ -281,8 +283,7 @@ async def typing(self:Channel):
 async def search(self:Channel, **kwargs):
     "Search this channel's messages; a DM is searched as the user"
     if self.get('guild_id'): return await (await self.guild).search(channel_id=self.id, **kwargs)
-    kwargs['use_user'] = True
-    return await _search(self, f'/channels/{self.id}/messages/search', **kwargs)
+    return (await _search(self, **kwargs))[0]
 
 # %% #fd998c99
 class Attachment(DiscordObject):
@@ -405,38 +406,38 @@ async def tree(self:Guild, include_members=True, member_limit=1000):
 @delegates(_search, but=['offset'])
 async def _search_all(
     obj, # `Guild` or `Channel` to search
+    deleting, # Stop after the first short filtered page when selecting messages to delete
     limit=500, # Most messages to return
     delay=1.0, # Seconds between page requests
     max_age_days=None, # Only messages from the last this many days
     show=False, # Print progress after each page?
     **kwargs
 ):
-    all_msgs, offset = [], 0
+    all_msgs, offset, size = [], 0, 25
     while len(all_msgs) < limit:
-        msgs = await obj.search(offset=offset, limit=25, **kwargs)
-        if not msgs: break
+        if offset: await asyncio.sleep(delay)
+        msgs,count = await _search(obj, offset=offset, limit=size, **kwargs)
         if max_age_days is not None:
             cutoff = datetime.now(timezone.utc) - timedelta(days=max_age_days)
             msgs = [m for m in msgs if datetime.fromisoformat(m.timestamp) > cutoff]
         all_msgs.extend(msgs)
-        offset += 25
+        offset += count
         if show: print(f'Fetched {len(msgs)} more')
-        if len(msgs) < 25: break
-        await asyncio.sleep(delay)
+        if (len(msgs) if deleting else count) < size: break
     return Messages(all_msgs[:limit])
 
 @patch
 @delegates(_search_all)
 async def search_all(self:Guild, **kwargs):
     "Paginated search returning up to `limit` messages"
-    return await _search_all(self, **kwargs)
+    return await _search_all(self, deleting=False, **kwargs)
 
 @patch
 @delegates(Guild.search_all, but=['channel_id'])
 async def search_all(self:Channel, **kwargs):
     "Paginated search of this channel; a DM is searched as the user"
     if self.get('guild_id'): return await (await self.guild).search_all(channel_id=self.id, **kwargs)
-    return await _search_all(self, **kwargs)
+    return await _search_all(self, deleting=False, **kwargs)
 
 # %% #beead147
 @patch
@@ -496,11 +497,11 @@ async def _del_rotating(self:Channel, message_ids, delay=0.5, show=False):
 # %% #a9c7d953
 @patch
 async def search_and_delete_all(self:Channel, content, delay=2, show=False, **kwargs):
-    "Bulk delete recent msgs, individually delete older ones"
+    "Delete matches through the first page with fewer than 25 results after filtering. Bulk delete recent messages and delete older ones individually."
     assert content, "Must include content to search for"
     cutoff = datetime.now(timezone.utc) - timedelta(days=13)
     gld = await self.guild
-    msgs = await gld.search_all(content=content, channel_id=self.id, show=show, **kwargs)
+    msgs = await _search_all(gld, deleting=True, content=content, channel_id=self.id, show=show, **kwargs)
     seen = set()
     msgs = [m for m in msgs if m.id not in seen and not seen.add(m.id)]
     recent = [m for m in msgs if datetime.fromisoformat(m.timestamp) > cutoff]
