@@ -2,7 +2,7 @@
 # /// script
 # requires-python = ">=3.12"
 # dependencies = [
-#   "cordslite>=0.0.16",  # dc.guilds() is new in 0.0.16
+#   "cordslite[voice]>=0.2.0",
 #   "textual>=1.0",
 # ]
 # ///
