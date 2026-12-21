@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.2.6
+
+### Bug Fixes
+
+- Continue searches past pages emptied by filtering ([#39](https://github.com/AnswerDotAI/cordslite/pull/39)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.2.5
 
 ### New Features
