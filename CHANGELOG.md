@@ -2,6 +2,18 @@
 
 <!-- do not remove -->
 
+## 0.2.5
+
+### New Features
+
+- add support for reading bookmarked messages ([#37](https://github.com/AnswerDotAI/cordslite/pull/37)), thanks to [@jackhogan](https://github.com/jackhogan)
+
+### Bug Fixes
+
+- Keep voice state separate by guild ([#38](https://github.com/AnswerDotAI/cordslite/pull/38)), thanks to [@jph00](https://github.com/jph00)
+- Retry gateway reconnects after any connect error ([#32](https://github.com/AnswerDotAI/cordslite/pull/32)), thanks to [@erikgaas](https://github.com/erikgaas)
+
+
 ## 0.2.4
 
 ### New Features
