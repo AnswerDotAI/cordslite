@@ -24,7 +24,7 @@ from pathlib import Path
 from textual.app import App, ComposeResult
 from textual.widgets import Footer, Header, Input, Static, Tree
 
-from cordslite import Channel, DiscordClient, GatewayClient, Guild
+from cordslite import Channel, DiscordClient, GatewayClient, Guild, Member
 from cordslite.voice import VoiceClient
 
 INTENTS = (1 << 0) | (1 << 7)  # GUILDS | GUILD_VOICE_STATES
@@ -45,8 +45,7 @@ class RecorderTUI(App):
         super().__init__()
         self.dc = self.gc = self.vc = self.rec_start = None
         self.mix, self.rec_label = True, ''
-        self.occupants = defaultdict(set)  # channel_id -> {user_id}
-        self.user_ch, self.names = {}, {}  # user_id -> channel_id, user_id -> display name
+        self.voices = defaultdict(dict)  # guild_id -> user_id -> voice state
         self.ch_nodes, self.glds = {}, {}  # channel_id -> TreeNode, guild_id -> Guild
 
     def compose(self) -> ComposeResult:
@@ -86,39 +85,31 @@ class RecorderTUI(App):
     async def refresh_members(self, cid):
         node = self.ch_nodes.get(cid)
         if node is None: return
+        gid = node.data.guild_id
         node.remove_children()
-        for uid in sorted(self.occupants.get(cid, ())):
-            node.add_leaf(await self.member_name(uid, node.data.guild_id))
-        if self.occupants.get(cid): node.expand()
+        for uid, state in sorted(self.voices[gid].items()):
+            if state['channel_id'] == cid: node.add_leaf(await self.member_name(gid, state))
+        if node.children: node.expand()
 
-    # NB: don't call this `name` -- that shadows textual's DOMNode.name and breaks App repr
-    async def member_name(self, uid, gid):
-        if uid not in self.names:
-            try:
-                m = await self.glds[gid]('GET', f'/guilds/{gid}/members/{uid}')
-                u = m.get('user', {})
-                self.names[uid] = m.get('nick') or u.get('global_name') or u.get('username') or uid
-            except Exception: self.names[uid] = uid
-        return self.names[uid]
-
-    # -- voice state tracking -------------------------------------------------
+    async def member_name(self, gid, state):
+        uid = state['user_id']
+        if not state.get('member'):
+            try: state['member'] = await self.glds[gid]('GET', f'/guilds/{gid}/members/{uid}')
+            except Exception: return uid
+        return Member(state['member'], self.dc).display_name
 
     async def on_guild_create(self, gld):
-        for vs in gld.get('voice_states', []): await self.move(vs['user_id'], vs.get('channel_id'))
+        self.voices[gld.id] = {d['user_id']: d for d in gld.get('voice_states', [])}
+        for cid, node in list(self.ch_nodes.items()):
+            if node.data.guild_id == gld.id: await self.refresh_members(cid)
 
     async def on_voice_state(self, d):
-        m = d.get('member') or {}
-        u = m.get('user') or {}
-        if nm := (m.get('nick') or u.get('global_name') or u.get('username')): self.names[d['user_id']] = nm
-        await self.move(d['user_id'], d.get('channel_id'))
-
-    async def move(self, uid, cid):
-        old = self.user_ch.pop(uid, None)
-        if old: self.occupants[old].discard(uid)
-        if cid:
-            self.user_ch[uid] = cid
-            self.occupants[cid].add(uid)
-        for c in {old, cid} - {None}: await self.refresh_members(c)
+        if not (gid := d.get('guild_id')): return
+        users = self.voices[gid]
+        uid, cid = d['user_id'], d.get('channel_id')
+        old = users.pop(uid, {})
+        if cid: users[uid] = old | d
+        for ch in {old.get('channel_id'), cid} - {None}: await self.refresh_members(ch)
 
     def chain_voice_handler(self):
         # gc.on keeps a single handler per event type, and VoiceClient.__init__ just
