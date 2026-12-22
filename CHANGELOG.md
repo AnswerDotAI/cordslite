@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.2.7
+
+### Bug Fixes
+
+- Preserve Discord gateway sessions with custom READY handlers ([#40](https://github.com/AnswerDotAI/cordslite/pull/40)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.2.6
 
 ### Bug Fixes
