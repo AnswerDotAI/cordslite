@@ -238,8 +238,9 @@ async def _search(
 ):
     if before and not str(before).isdigit(): before = date2snowflake(before)
     if after and not str(after).isdigit(): after = date2snowflake(after)
-    if isinstance(obj, Channel): path,use_user = f'/channels/{obj.id}/messages/search',True
-    else: path = f'/guilds/{obj.id}/messages/search'
+    if isinstance(obj, Guild): path = f'/guilds/{obj.id}/messages/search'
+    elif gid := obj.get('guild_id'): path,channel_id = f'/guilds/{gid}/messages/search',obj.id
+    else: path,use_user = f'/channels/{obj.id}/messages/search',True
     r = await obj('GET', path, use_user=use_user, content=content, author_id=author_id, channel_id=channel_id,
         mentions=mentions, has=has, min_id=after, max_id=before, pinned=pinned, sort_by=sort_by, sort_order=sort_order, offset=offset, limit=limit)
     hits = r['messages']
@@ -282,7 +283,6 @@ async def typing(self:Channel):
 @delegates(Guild.search, but=['channel_id'])
 async def search(self:Channel, **kwargs):
     "Search this channel's messages; a DM is searched as the user"
-    if self.get('guild_id'): return await (await self.guild).search(channel_id=self.id, **kwargs)
     return (await _search(self, **kwargs))[0]
 
 # %% #fd998c99
@@ -414,12 +414,11 @@ async def _search_all(
     **kwargs
 ):
     all_msgs, offset, size = [], 0, 25
+    cutoff = None if max_age_days is None else datetime.now(timezone.utc) - timedelta(days=max_age_days)
     while len(all_msgs) < limit:
         if offset: await asyncio.sleep(delay)
         msgs,count = await _search(obj, offset=offset, limit=size, **kwargs)
-        if max_age_days is not None:
-            cutoff = datetime.now(timezone.utc) - timedelta(days=max_age_days)
-            msgs = [m for m in msgs if datetime.fromisoformat(m.timestamp) > cutoff]
+        if cutoff: msgs = [m for m in msgs if datetime.fromisoformat(m.timestamp) > cutoff]
         all_msgs.extend(msgs)
         offset += count
         if show: print(f'Fetched {len(msgs)} more')
@@ -436,7 +435,6 @@ async def search_all(self:Guild, **kwargs):
 @delegates(Guild.search_all, but=['channel_id'])
 async def search_all(self:Channel, **kwargs):
     "Paginated search of this channel; a DM is searched as the user"
-    if self.get('guild_id'): return await (await self.guild).search_all(channel_id=self.id, **kwargs)
     return await _search_all(self, deleting=False, **kwargs)
 
 # %% #beead147
