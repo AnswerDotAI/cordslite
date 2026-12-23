@@ -32,28 +32,26 @@ class VoiceClient:
         self.sess = asyncio.Event()
 
         self.session_id = self.token = self.endpoint = None
-        self.ws = self.udp = None
+        self.ws = self.trans = None
         self._listen_task = self._hb_task = self._ka_task = None
         self.v_seq = -1
         self._tries = 0
-        self.resuming = self._rejoining = False
+        self.running = self._rejoining = False
         self.resumed = asyncio.Event()
 
-        self.ssrc_to_user = {}
-        self.decoders, self.last_seq = {}, {}
-        self.dave_pending_transitions = {}
-        self.dave_session = None
-        self.dave_protocol_version = 0
+        self.reset_audio()
 
         self.gc.on("VOICE_STATE_UPDATE", self.on_state_update)
         self.gc.on("VOICE_SERVER_UPDATE", self.on_server_update)
     
+    def reset_audio(self): self.decoders,self.last_seq,self.ssrc_to_user,self.dave_pending_transitions = {},{},{},{}
+
     async def on_state_update(self, data):
         if data.get("guild_id") != self.gid or data["user_id"] != self.gc.user_id: return
         self.session_id = data["session_id"]
         ch = data.get("channel_id")
         if ch is None:
-            if getattr(self, 'running', False) and not self._rejoining:
+            if self.running and not self._rejoining:
                 print('removed from voice channel; disconnecting')
                 await self.disconnect()
             return
@@ -64,11 +62,11 @@ class VoiceClient:
         if data["guild_id"] != self.gid: return
         tok,ep = data["token"],data["endpoint"]
         if ep and ep.startswith("wss://"): ep = ep[6:]
-        moved = self.server_ready.is_set() and (ep,tok) != (self.endpoint,self.token)
+        if (ep,tok) == (self.endpoint,self.token): return
         self.token,self.endpoint = tok,ep
-        if not ep: return self.server_ready.clear() # server went away; a follow-up update names the new one
-        self.server_ready.set()
-        if moved and getattr(self, 'running', False): asyncio.create_task(self._reconnect(resume=False, rejoin=False))
+        if ep: self.server_ready.set()
+        else: self.server_ready.clear()
+        if self.ws: await self.ws.close(code=4014)
 
     def __repr__(self): return f'VoiceClient({self.ch=})'
 
@@ -95,6 +93,7 @@ def voice_resume(cls:Op, server_id, session_id, token, seq_ack=-1):
 async def _join(self:VoiceClient, timeout=10):
     self.state_ready.clear()
     self.server_ready.clear()
+    self.endpoint = self.token = None
     await self.gc.ws.send(Op.voice_state(self.gid, self.ch.id))
     await asyncio.wait_for(asyncio.gather(self.state_ready.wait(), self.server_ready.wait()), timeout)
 
@@ -209,95 +208,95 @@ async def _handle_mls(self:VoiceClient, msg):
     elif self.debug: print("voice bin", self.v_seq, op, len(msg))
 
 # %% #96a3c508
+def _recovery(code):
+    "A kick or move needs a gateway update; invalid credentials need a fresh join."
+    if code == 4014: return 'wait'
+    if code in (4003, 4004, 4005, 4006, 4009, 4011): return 'rejoin'
+    return 'resume'
+
 @patch
-async def _open_ws(self:VoiceClient):
+async def _rejoin(self:VoiceClient):
+    self._rejoining = True # our own detach isn't a kick
+    try:
+        await self.gc.ws.send(Op.voice_state(self.gid, None))
+        await asyncio.sleep(0.5)
+        await self._join()
+    finally: self._rejoining = False
+
+@patch
+def _end_session(self:VoiceClient):
+    if self._ka_task: self._ka_task.cancel()
+    if self.trans: self.trans.close()
+    self.reset_audio()
+    self.v_seq = -1
+    self.sess.clear()
+    self.rdy.clear()
+
+@patch
+async def _open_ws(self:VoiceClient, action):
+    self._handshake = action
+    self.server_ready.clear()
     self.ws = await websockets.connect(f"wss://{self.endpoint}/?v=8", max_size=None)
-    self._listen_task = asyncio.create_task(self._listen())
+    if self.server_ready.is_set() or not self.endpoint: await self.ws.close(code=4014)
 
 @patch
-def reset_audio(self:VoiceClient): self.decoders,self.last_seq,self.ssrc_to_user,self.dave_pending_transitions = {},{},{},{}
-
-@patch
-async def _reconnect(self:VoiceClient, resume=True, rejoin=None):
-    if rejoin is None: rejoin = not resume
-    self.resuming = resume
-    if resume: self.resumed.clear()
-    t = self._listen_task
-    if t and t is not asyncio.current_task(): t.cancel()
+async def _recover(self:VoiceClient, action):
+    self.ws = None
     if self._hb_task: self._hb_task.cancel()
-    if self.ws:
-        try: await self.ws.close(code=4000 if resume else 1000)
-        except Exception: pass
-    if not resume:
-        if getattr(self, 'trans', None): self.trans.close()
-        self.reset_audio()
-        self.v_seq = -1
-        self.sess.clear()
-        self.rdy.clear()
-    if rejoin:
-        self._rejoining = True
-        while self.running: # the main gateway may itself be mid-reconnect; keep trying until it can carry us
-            try:
-                self.state_ready.clear()
-                self.server_ready.clear()
-                await self.gc.ws.send(Op.voice_state(self.gid, None))
-                await asyncio.sleep(0.5)
-                await self._join()
-                break
-            except Exception as e:
-                print('voice rejoin failed, retrying:', repr(e))
-                await asyncio.sleep(min(2 ** self._tries, 30))
-                self._tries += 1
-        self._rejoining = False
+    self.resumed.clear()
+    if action!='resume': self._end_session()
     while self.running:
         await asyncio.sleep(min(2 ** self._tries, 30))
         self._tries += 1
-        try: return await self._open_ws()
-        except OSError as e: print('voice reconnect failed:', repr(e))
-
-@patch
-async def _wait_dave_ready(self:VoiceClient, timeout=5):
-    start = time.time()
-    while getattr(self, 'dave', None) and self.dave.epoch and not self.dave.ready: # no epoch = no E2EE to wait for
-        if time.time() - start > timeout: raise TimeoutError("DAVE not ready after resume")
-        await asyncio.sleep(0.05)
+        if action=='resume' and (self.server_ready.is_set() or not self.endpoint):
+            self._end_session()
+            action = 'wait'
+        try:
+            if action=='rejoin': await self._rejoin()
+            if action=='wait' or not self.endpoint: await self.server_ready.wait()
+            if action!='resume': action = 'identify'
+            await self._open_ws(action)
+            return
+        except Exception as e: print('voice reconnect failed:', repr(e))
 
 # %% #7f73bb86
+@patch
+async def _handle_json(self:VoiceClient, msg):
+    msg = dict2obj(json.loads(msg))
+    if (seq := msg.get("seq")) is not None: self.v_seq = seq
+    op, d = msg.op, msg.d
+    if op == 2: await self._handle_rdy(d)
+    elif op == 4: await self._handle_sess_desc(d)
+    elif op == 5: # SPEAKING
+        if "ssrc" in d and "user_id" in d: self.ssrc_to_user[d["ssrc"]] = int(d["user_id"])
+    elif op == 6: self._got_ack = True
+    elif op == 8: # HELLO
+        self.hb_int = d.heartbeat_interval / 1_000
+        _hb(self, self.hb_int, lambda: Op.voice_heartbeat(self.v_seq))
+        if self._handshake=='resume': await self.ws.send(Op.voice_resume(self.gid, self.session_id, self.token, self.v_seq))
+        else: await self.ws.send(Op.voice_identify(self.gid, self.gc.user_id, self.session_id, self.token))
+    elif op == 9:
+        self._handshake = 'dave'
+        self._tries = 0
+    elif op >= 13: await self._handle_trans(op, d)
+    elif self.debug: print("voice json", op, d)
+
 @patch
 async def _listen(self:VoiceClient):
     while self.running:
         try:
             msg = await self.ws.recv()
-            if isinstance(msg, bytes):
-                await self._handle_mls(msg)
-                continue
-
-            msg = dict2obj(json.loads(msg))
-            if (seq := msg.get("seq")) is not None: self.v_seq = seq
-            op, d = msg.op, msg.d
-            if op == 2: await self._handle_rdy(d)
-            elif op == 4: await self._handle_sess_desc(d)
-            elif op == 5: # SPEAKING
-                if "ssrc" in d and "user_id" in d: self.ssrc_to_user[d["ssrc"]] = int(d["user_id"])
-            elif op == 6: self._got_ack = True
-            elif op == 8: # HELLO
-                self.hb_int = d.heartbeat_interval / 1_000
-                _hb(self, self.hb_int, lambda: Op.voice_heartbeat(self.v_seq))
-                if self.resuming: await self.ws.send(Op.voice_resume(self.gid, self.session_id, self.token, self.v_seq))
-                else: await self.ws.send(Op.voice_identify(self.gid, self.gc.user_id, self.session_id, self.token))
-            elif op == 9:
-                self.resuming = False
-                self._tries = 0
-                await self._wait_dave_ready()
-                self.resumed.set()
-            elif op >= 13: await self._handle_trans(op, d)
-            elif self.debug: print("voice json", op, d)
+            if isinstance(msg, bytes): await self._handle_mls(msg)
+            else: await self._handle_json(msg)
+            if self._handshake=='dave':
+                dave = getattr(self, 'dave', None)
+                if not dave or not dave.epoch or dave.ready:
+                    self._handshake = None
+                    self.resumed.set()
         except websockets.exceptions.ConnectionClosed as e:
             if not self.running: break
             print(f'voice gateway closed: {e.code} {e.reason}')
-            if e.code == 4014: break # kicked/moved or server swap: only gateway events can revive us
-            asyncio.create_task(self._reconnect(resume=e.code not in (4003, 4004, 4005, 4006, 4009, 4011)))
-            break
+            await self._recover(_recovery(e.code))
         except Exception as e: print('voice listen error:', repr(e))
 
 @patch
@@ -305,13 +304,9 @@ async def join(self:VoiceClient, debug=False):
     self.debug = debug
     self.running = True
     try: await self._join()
-    except TimeoutError: # Discord may still hold a stale voice state (unclean shutdown): detach, then join again
-        self._rejoining = True # so our own detach isn't mistaken for a kick
-        await self.gc.ws.send(Op.voice_state(self.gid, None))
-        await asyncio.sleep(1)
-        await self._join()
-        self._rejoining = False
-    await self._open_ws()
+    except TimeoutError: await self._rejoin()
+    await self._open_ws('identify')
+    self._listen_task = asyncio.create_task(self._listen())
 
 
 # %% #d70ab2e3
@@ -320,11 +315,10 @@ async def disconnect(self:VoiceClient):
     "Tear down voice ws/UDP without notifying the main gateway (used when Discord already removed us)"
     self.running = False
     if getattr(self, '_recording', False): await self.stop_recording(mix=False)
-    for t in (self._hb_task, self._ka_task, self._listen_task):
+    for t in (self._hb_task, self._listen_task):
         if t: t.cancel()
     if self.ws: await self.ws.close()
-    if getattr(self, 'trans', None): self.trans.close()
-    self.reset_audio()
+    self._end_session()
 
 @patch
 async def leave(self:VoiceClient):
