@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.2.8
+
+### Bug Fixes
+
+- Fix Discord voice reconnects after server moves and interrupted sessions ([#41](https://github.com/AnswerDotAI/cordslite/pull/41)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.2.7
 
 ### Bug Fixes
