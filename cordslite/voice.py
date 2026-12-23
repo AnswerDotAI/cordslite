@@ -40,10 +40,8 @@ class VoiceClient:
         self.resumed = asyncio.Event()
 
         self.reset_audio()
+        self.handlers = {'VOICE_STATE_UPDATE':self.on_state_update, 'VOICE_SERVER_UPDATE':self.on_server_update}
 
-        self.gc.on("VOICE_STATE_UPDATE", self.on_state_update)
-        self.gc.on("VOICE_SERVER_UPDATE", self.on_server_update)
-    
     def reset_audio(self): self.decoders,self.last_seq,self.ssrc_to_user,self.dave_pending_transitions = {},{},{},{}
 
     async def on_state_update(self, data):
@@ -303,9 +301,14 @@ async def _listen(self:VoiceClient):
 async def join(self:VoiceClient, debug=False):
     self.debug = debug
     self.running = True
-    try: await self._join()
-    except TimeoutError: await self._rejoin()
-    await self._open_ws('identify')
+    self.gc.voice = self
+    try:
+        try: await self._join()
+        except TimeoutError: await self._rejoin()
+        await self._open_ws('identify')
+    except BaseException:
+        await self.disconnect()
+        raise
     self._listen_task = asyncio.create_task(self._listen())
 
 
@@ -314,6 +317,7 @@ async def join(self:VoiceClient, debug=False):
 async def disconnect(self:VoiceClient):
     "Tear down voice ws/UDP without notifying the main gateway (used when Discord already removed us)"
     self.running = False
+    if self.gc.voice is self: self.gc.voice = None
     if getattr(self, '_recording', False): await self.stop_recording(mix=False)
     for t in (self._hb_task, self._listen_task):
         if t: t.cancel()
@@ -324,8 +328,8 @@ async def disconnect(self:VoiceClient):
 async def leave(self:VoiceClient):
     "Notify the main gateway that we are leaving the voice channel, then tear down the connection"
     self.running = False
-    await self.gc.ws.send(Op.voice_state(self.gid, None))  # channel_id null = leave
-    await self.disconnect()
+    try: await self.gc.ws.send(Op.voice_state(self.gid, None))
+    finally: await self.disconnect()
 
 # %% #a85103be
 @patch

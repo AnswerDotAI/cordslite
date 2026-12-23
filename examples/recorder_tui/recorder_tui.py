@@ -2,7 +2,7 @@
 # /// script
 # requires-python = ">=3.12"
 # dependencies = [
-#   "cordslite[voice]>=0.2.0",
+#   "cordslite[voice]>=0.2.9",
 #   "textual>=1.0",
 # ]
 # ///
@@ -111,13 +111,6 @@ class RecorderTUI(App):
         if cid: users[uid] = old | d
         for ch in {old.get('channel_id'), cid} - {None}: await self.refresh_members(ch)
 
-    def chain_voice_handler(self):
-        # gc.on keeps a single handler per event type, and VoiceClient.__init__ just
-        # claimed VOICE_STATE_UPDATE for itself -- chain our occupant tracker back in.
-        vc_handler = self.gc.handlers['VOICE_STATE_UPDATE']
-        async def both(d): await asyncio.gather(self.on_voice_state(d), vc_handler(d))
-        self.gc.on('VOICE_STATE_UPDATE', both)
-
     # -- recording ------------------------------------------------------------
 
     def outpath(self, ch):
@@ -135,11 +128,11 @@ class RecorderTUI(App):
         if self.vc: return self.status('Already recording — press s to stop first')
         self.status(f'Joining 🔊 {ch.name}…')
         self.vc = VoiceClient(self.gc, ch.guild_id, ch)
-        self.chain_voice_handler()
         try:
             await self.vc.join()
             await asyncio.wait_for(self.vc.sess.wait(), 15)
         except Exception as e:
+            with suppress(Exception): await self.vc.leave()
             self.vc = None
             return self.status(f'Join failed: {e!r}')
         path = self.outpath(ch)
