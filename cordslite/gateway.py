@@ -52,7 +52,7 @@ class GatewayClient:
         gw_info = httpx2.get(f'{client.base_url}/gateway/bot', headers={'Authorization': f'Bot {self.token}'}).json()
         if 'url' not in gw_info: raise ConnectionError(f"Gateway auth failed: {gw_info.get('message', gw_info)}")
         self.url = f"{gw_info['url']}?v=10&encoding=json"
-        self.handlers = {}
+        self.handlers,self.voice = {},None
     
     async def on_rdy(self, evt):
         self.session_id, self.user_id = evt['session_id'], evt['user']['id']
@@ -144,7 +144,8 @@ async def _listen(self:GatewayClient):
                 else: await self.ws.send(Op.identify(self.token, self.intents))
             elif evt.op == 0:
                 if evt.type == 'READY': await self.on_rdy(evt.d)
-                if handler := self.handlers.get(evt.type): asyncio.create_task(handler(evt.d))
+                for client in (self.voice, self):
+                    if client and (handler := client.handlers.get(evt.type)): asyncio.create_task(handler(evt.d))
             elif evt.op == 11: self._got_ack = True
             elif evt.op == 1: await self.ws.send(Op.heartbeat(self.seq))
             elif evt.op == 7: await self._reconnect(resume=True)
