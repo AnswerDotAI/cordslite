@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.2.9
+
+### Bug Fixes
+
+- Preserve application voice handlers when joining a Discord channel ([#42](https://github.com/AnswerDotAI/cordslite/pull/42)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.2.8
 
 ### Bug Fixes
