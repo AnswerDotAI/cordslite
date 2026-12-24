@@ -332,17 +332,18 @@ async def leave(self:VoiceClient):
     finally: await self.disconnect()
 
 # %% #a85103be
+_nonce_pad = bytes(20) # Discord sends 4 of the cipher's 24 nonce bytes
+
 @patch
 def decrypt(self:VoiceClient, pkt, uid):
+    pkt = bytes(pkt)
     csrc_cnt = pkt[0] & 0x0F
-    has_ext = bool(pkt[0] & 0x10)
+    has_ext = pkt[0] & 0x10
     hdr_sz = 12 + csrc_cnt * 4 + (4 if has_ext else 0)
-    nonce = bytearray(24) # only use 4, but pad to 24 bytes as expected by the cipher
-    nonce[:4] = pkt[-4:]
-    d, hdr, nonce = bytes(pkt[hdr_sz:-4]), bytes(pkt[:hdr_sz]), bytes(nonce)
-    d = xchacha_decrypt(d, hdr, nonce, bytes(self.secret_key))
-    if has_ext: d = d[4 * int.from_bytes(pkt[hdr_sz-2:hdr_sz], 'big'):] # ext payload length is in 32-bit words
-    return self.dave.decrypt(uid, davey.MediaType.audio, d) if getattr(self, 'dave', None) else d
+    nonce = pkt[-4:] + _nonce_pad
+    payload = xchacha_decrypt(pkt[hdr_sz:-4], pkt[:hdr_sz], nonce, self.secret_key)
+    if has_ext: payload = payload[4 * int.from_bytes(pkt[hdr_sz-2:hdr_sz], 'big'):] # ext payload length is in 32-bit words
+    return self.dave.decrypt(uid, davey.MediaType.audio, payload) if getattr(self, 'dave', None) else payload
 
 # %% #730f7a92
 def silence(n_smpls:int): return b'\x00' * (n_smpls * n_chs * 2) # 2 bytes per sample (s16le)
@@ -467,7 +468,7 @@ def encode(self:VoiceClient, fr): return self._enc_opus(self.encoder.encode(fr, 
 def send_pkt(self:VoiceClient, payload):
     hdr = struct.pack('>BBHII', 0x80, 0x78, self.send_seq, self.send_ts, self.ssrc)
     nonce4 = self.send_nonce.to_bytes(4, 'big')
-    enc = xchacha_encrypt(payload, hdr, nonce4 + b'\0'*20, bytes(self.secret_key))
+    enc = xchacha_encrypt(payload, hdr, nonce4 + _nonce_pad, self.secret_key)
     self.trans.sendto(hdr + enc + nonce4)
     self.send_seq = (self.send_seq + 1) & 0xffff
     self.send_ts = (self.send_ts + spf) & 0xffffffff
@@ -484,24 +485,26 @@ def send_frame(self:VoiceClient, fr): self.send_pkt(self.encode(fr))
 
 @patch
 async def send_frames(self:VoiceClient, frames, end=True):
-    "Send 20ms Opus `frames`; unless `end=False`, finish with 5 silence frames and clear the speaking flag."
+    "Send 20 ms PCM `frames`; unless `end=False`, finish with 5 Opus silence frames and clear the speaking flag."
     loop = asyncio.get_running_loop()
     nxt = loop.time()
+    async def pace():
+        nonlocal nxt
+        nxt += spf / sr
+        await asyncio.sleep(max(0, nxt - loop.time()))
+
     await self.speaking(True)
     try:
         for fr in frames:
             self.send_frame(fr)
-            nxt += spf / sr
-            await asyncio.sleep(max(0, nxt - loop.time()))
+            await pace()
     finally:
         if end:
-            try:
-                for _ in range(5): # per the docs, stops unintended Opus interpolation into the next transmission
+            with suppress(websockets.exceptions.ConnectionClosed):
+                for _ in range(5): # stop Opus interpolation into the next transmission
                     self.send_pkt(self._enc_opus(opus_silence))
-                    nxt += spf / sr
-                    await asyncio.sleep(max(0, nxt - loop.time()))
+                    await pace()
                 await self.speaking(False)
-            except websockets.exceptions.ConnectionClosed: pass # ws died mid-send; nothing to clean up
 
 # %% #455af16d
 frame_bytes = spf * n_chs * 2
