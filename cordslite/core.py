@@ -163,7 +163,7 @@ class Message(DiscordObject):
 
     @property
     async def channel(self):
-        if not hasattr(self, '_ch'): self._ch = Channel(await self('GET', f'/channels/{self.channel_id}', use_user=self._use_user), self._client)
+        if not hasattr(self, '_ch'): self._ch = await self._client.channel(self.channel_id, use_user=self._use_user)
         return self._ch
 
 class Messages(list):
