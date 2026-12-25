@@ -484,13 +484,11 @@ async def _del_rotating(self:Channel, message_ids, delay=0.5, show=False):
         use_user = i % 2 == 1 and bool(self._client.user_token)
         try: await self('DELETE', f'/channels/{self.id}/messages/{mid}', use_user=use_user)
         except DiscordError as e:
-            if e.args[0] == 10008:
-                print(f"Already deleted: {mid}")
-                continue
-            raise
+            if e.code != 10008: raise
+            print(f"Already deleted: {mid}")
+            continue
         await asyncio.sleep(delay)
         if show: print('.', end='', flush=True)
-    return len(message_ids)
 
 # %% #a9c7d953
 @patch
