@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.2.10
+
+### Bug Fixes
+
+- Limit dictionary sends to Discord WebSockets ([#43](https://github.com/AnswerDotAI/cordslite/pull/43)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.2.9
 
 ### Bug Fixes
