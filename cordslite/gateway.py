@@ -13,7 +13,7 @@ from fastcore.utils import *
 from enum import IntFlag
 
 import asyncio,httpx2,json,random
-import websockets, websockets.asyncio.client
+import websockets.asyncio.client
 
 # %% #7716b38f
 class Intent(IntFlag):
@@ -86,10 +86,11 @@ class Event(DiscordObject):
     def seq(self): return self.get('s')
     def __repr__(self): return f"Event({self.op=}, {self.type=}, {self.seq=})"
 
-@patch
-async def send(self:websockets.asyncio.client.ClientConnection, msg, **kw):
-    if isinstance(msg, dict): msg = json.dumps(msg)
-    return await self._orig_send(msg, **kw)
+class _DiscordWS(websockets.asyncio.client.ClientConnection):
+    async def send(self, msg, **kwargs):
+        return await super().send(json.dumps(msg) if isinstance(msg, dict) else msg, **kwargs)
+
+_connect = partial(websockets.asyncio.client.connect, create_connection=_DiscordWS, max_size=None)
 
 # %% #32dcd695
 @patch
@@ -127,7 +128,7 @@ async def _reconnect(self:GatewayClient, resume=False):
         await asyncio.sleep(min(2 ** self._tries, 60))
         self._tries += 1
         try:
-            self.ws = await websockets.connect(url, max_size=None)
+            self.ws = await _connect(url)
             return
         except Exception as e: print('gateway reconnect failed:', repr(e))
 
@@ -164,14 +165,17 @@ async def _listen(self:GatewayClient):
 async def start(self:GatewayClient, debug=False):
     self.debug = debug
     self.running = True
-    self.ws = await websockets.connect(self.url, max_size=None)
+    self.ws = await _connect(self.url)
     self._listen_task = asyncio.create_task(self._listen())
 
 # %% #ac87d816
+async def _close_ws(client):
+    for t in (client._hb_task, client._listen_task):
+        if t: t.cancel()
+    if client.ws: await client.ws.close()
+
 @patch
 async def stop(self:GatewayClient):
     self.running = False
     self.session_id = self.seq = None
-    for t in (self._hb_task, self._listen_task):
-        if t: t.cancel()
-    if self.ws: await self.ws.close()
+    await _close_ws(self)

@@ -10,7 +10,7 @@ __all__ = ['spf', 'sr', 'n_chs', 'opus_silence', 'frame_bytes', 'VoiceClient', '
 # %% #91afbf71
 from .core import *
 from .gateway import *
-from .gateway import _hb
+from .gateway import _hb, _connect, _close_ws
 from contextlib import suppress
 from fastcore.utils import *
 from pathlib import Path
@@ -165,21 +165,41 @@ def execute_transition(self:VoiceClient, tid):
     self.dave_version = self.dave_pending_transitions.pop(tid)
 
 @patch
-async def _handle_trans(self:VoiceClient, op, d):
-    if op == 21:  # DAVE_PREPARE_TRANSITION
-        tid = d["transition_id"]
-        self.dave_pending_transitions[tid] = d["protocol_version"]
-        if tid == 0: self.execute_transition(tid)
-        else:
-            if d["protocol_version"] == 0 and self.dave: self.dave.set_passthrough_mode(True, 120)
-            await self.ws.send({"op": 23, "d": {"transition_id": tid}})
-    elif op == 22:  # DAVE_EXECUTE_TRANSITION
-        self.execute_transition(d["transition_id"])
+async def _ack_transition(self:VoiceClient, tid, version):
+    self.dave_pending_transitions[tid] = version
+    await self.ws.send({"op": 23, "d": {"transition_id": tid}})
+
+@patch
+async def _handle_json(self:VoiceClient, msg):
+    msg = json.loads(msg)
+    if (seq := msg.get("seq")) is not None: self.v_seq = seq
+    op, d = msg["op"], msg["d"]
+    if op == 2: await self._handle_rdy(d)
+    elif op == 4: await self._handle_sess_desc(d)
+    elif op == 5: # SPEAKING
+        if "ssrc" in d and "user_id" in d: self.ssrc_to_user[d["ssrc"]] = int(d["user_id"])
+    elif op == 6: self._got_ack = True
+    elif op == 8: # HELLO
+        self.hb_int = d["heartbeat_interval"] / 1_000
+        _hb(self, self.hb_int, lambda: Op.voice_heartbeat(self.v_seq))
+        if self._handshake=='resume': await self.ws.send(Op.voice_resume(self.gid, self.session_id, self.token, self.v_seq))
+        else: await self.ws.send(Op.voice_identify(self.gid, self.gc.user_id, self.session_id, self.token))
+    elif op == 9:
+        self._handshake = 'dave'
+        self._tries = 0
     elif op == 13:  # CLIENT_DISCONNECT: a user left, drop their decode state
         uid = int(d["user_id"])
         self.decoders.pop(uid, None)
         self.last_seq = {k:v for k,v in self.last_seq.items() if self.ssrc_to_user.get(k) != uid}
         self.ssrc_to_user = {k:v for k,v in self.ssrc_to_user.items() if v != uid}
+    elif op == 21:  # DAVE_PREPARE_TRANSITION
+        tid, version = d["transition_id"], d["protocol_version"]
+        if tid == 0: self.dave_version = version
+        else:
+            if version == 0 and self.dave: self.dave.set_passthrough_mode(True, 120)
+            await self._ack_transition(tid, version)
+    elif op == 22:  # DAVE_EXECUTE_TRANSITION
+        self.execute_transition(d["transition_id"])
     elif op == 24:  # DAVE_PREPARE_EPOCH
         if d["epoch"] == 1:
             self.dave_version = d["protocol_version"]
@@ -200,9 +220,7 @@ async def _handle_mls(self:VoiceClient, msg):
         tid = int.from_bytes(data[:2], "big")
         if op == 29: self.dave.process_commit(data[2:])
         else: self.dave.process_welcome(data[2:])
-        if tid:
-            self.dave_pending_transitions[tid] = self.dave_version
-            await self.ws.send({"op": 23, "d": {"transition_id": tid}})
+        if tid: await self._ack_transition(tid, self.dave_version)
     elif self.debug: print("voice bin", self.v_seq, op, len(msg))
 
 # %% #96a3c508
@@ -234,7 +252,7 @@ def _end_session(self:VoiceClient):
 async def _open_ws(self:VoiceClient, action):
     self._handshake = action
     self.server_ready.clear()
-    self.ws = await websockets.connect(f"wss://{self.endpoint}/?v=8", max_size=None)
+    self.ws = await _connect(f"wss://{self.endpoint}/?v=8")
     if self.server_ready.is_set() or not self.endpoint: await self.ws.close(code=4014)
 
 @patch
@@ -258,27 +276,6 @@ async def _recover(self:VoiceClient, action):
         except Exception as e: print('voice reconnect failed:', repr(e))
 
 # %% #7f73bb86
-@patch
-async def _handle_json(self:VoiceClient, msg):
-    msg = dict2obj(json.loads(msg))
-    if (seq := msg.get("seq")) is not None: self.v_seq = seq
-    op, d = msg.op, msg.d
-    if op == 2: await self._handle_rdy(d)
-    elif op == 4: await self._handle_sess_desc(d)
-    elif op == 5: # SPEAKING
-        if "ssrc" in d and "user_id" in d: self.ssrc_to_user[d["ssrc"]] = int(d["user_id"])
-    elif op == 6: self._got_ack = True
-    elif op == 8: # HELLO
-        self.hb_int = d.heartbeat_interval / 1_000
-        _hb(self, self.hb_int, lambda: Op.voice_heartbeat(self.v_seq))
-        if self._handshake=='resume': await self.ws.send(Op.voice_resume(self.gid, self.session_id, self.token, self.v_seq))
-        else: await self.ws.send(Op.voice_identify(self.gid, self.gc.user_id, self.session_id, self.token))
-    elif op == 9:
-        self._handshake = 'dave'
-        self._tries = 0
-    elif op >= 13: await self._handle_trans(op, d)
-    elif self.debug: print("voice json", op, d)
-
 @patch
 async def _listen(self:VoiceClient):
     while self.running:
@@ -319,9 +316,7 @@ async def disconnect(self:VoiceClient):
     self.running = False
     if self.gc.voice is self: self.gc.voice = None
     if getattr(self, '_recording', False): await self.stop_recording(mix=False)
-    for t in (self._hb_task, self._listen_task):
-        if t: t.cancel()
-    if self.ws: await self.ws.close()
+    await _close_ws(self)
     self._end_session()
 
 @patch
