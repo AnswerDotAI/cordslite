@@ -10,10 +10,7 @@ __all__ = ['Bot']
 # %% #4e7d4c90
 from .core import *
 from .gateway import *
-from .voice import *
 from fastcore.utils import *
-
-import asyncio
 
 # %% #5fa6efaf
 class Bot:
@@ -37,11 +34,10 @@ class Bot:
         name = parts[0][1:]
         if name not in self.cmds: return
         try:
-            res = self.cmds[name](msg, parts[1] if len(parts) > 1 else '')
-            if asyncio.iscoroutine(res): await res
+            await maybe_await(self.cmds[name](msg, parts[1] if len(parts) > 1 else ''))
         except Exception as e:
             self.errors.append(e)
-            if self._on_err: await self._on_err(msg, e)
+            if self._on_err: await maybe_await(self._on_err(msg, e))
 
     async def start(self):
         "Connect to gateway and start listening"
@@ -61,6 +57,7 @@ def on_error(self:Bot, f):
 @patch
 async def join_voice(self:Bot, channel):
     "Join a voice channel and return VoiceClient"
+    from cordslite.voice import VoiceClient
     self.vc = VoiceClient(self.gc, channel.guild_id, channel)
     await self.vc.join()
     return self.vc

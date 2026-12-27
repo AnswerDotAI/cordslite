@@ -22,7 +22,7 @@ Acting on a user's Discord account: MUST read `doc(cordslite.guidance)` (read-on
 ### Gateway, bot, and voice
 
 - gateway (`cordslite.gateway`): `intents = Intent.GUILDS | Intent.GUILD_MESSAGES | Intent.MESSAGE_CONTENT`; `gc = GatewayClient(intents, dc)`; `await gc.start()`; `gc.on('MESSAGE_CREATE', handler)`; `await gc.stop()`
-- bot (`cordslite.bot`, requires `cordslite[voice]`): `bot = Bot(intents)`; `@bot.cmd` registers `!name` commands (`async def echo(msg, args)`); `@bot.on_error` handles command errors (also stored in `bot.errors`)
+- bot (`cordslite.bot`): `bot = Bot(intents)`; `@bot.cmd` registers `!name` commands (`async def echo(msg, args)`); `@bot.on_error` handles command errors (also stored in `bot.errors`)
 - voice (`cordslite.voice`, requires `cordslite[voice]`): `vc = await bot.join_voice(vch)`; `vc.start_recording(path=...)` / `await vc.stop_recording()`; `await bot.leave_voice()`
 """
 

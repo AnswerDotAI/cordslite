@@ -97,7 +97,6 @@ chs
   </tbody>
 </table>
 
-
 ### Messages
 
 Fetch recent messages from a channel and send one:
@@ -151,7 +150,6 @@ msgs
   </tbody>
 </table>
 
-
 ```python
 msg = await ch.send('Hello from cordslite! 🍺')
 msg
@@ -192,7 +190,7 @@ await gc.stop()
 
 ### Bot
 
-[`Bot`](https://AnswerDotAI.github.io/cordslite/bot.html#bot) ties REST and Gateway together with a decorator-based command router. It lives in `cordslite.bot`, alongside the voice support, and needs the `voice` extra: `pip install cordslite[voice]`. The function name becomes the command name, prefixed with `!` in Discord:
+[`Bot`](https://AnswerDotAI.github.io/cordslite/bot.html#bot) ties REST and Gateway together with a decorator-based command router. The function name becomes the command name, prefixed with `!` in Discord:
 
 ```python
 from cordslite.bot import *
@@ -227,7 +225,7 @@ import asyncio
 
 ### Voice
 
-Join a voice channel, record audio, and leave:
+Run `pip install 'cordslite[voice]'` to join a voice channel, record audio, and leave:
 
 ```python
 vch = next(c for c in await gld.channels() if c.type == 2)

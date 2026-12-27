@@ -15,7 +15,7 @@ classifiers = [
     "Programming Language :: Python :: 3 :: Only",
 ]
 dependencies = [
-    "fastcore>=1.12.11",
+    "fastcore>=2.0.1",
     "httpx2",
     "websockets",
 ]
