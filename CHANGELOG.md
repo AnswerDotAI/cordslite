@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.2.11
+
+### New Features
+
+- Run text bots without installing voice dependencies ([#44](https://github.com/AnswerDotAI/cordslite/pull/44)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.2.10
 
 ### Bug Fixes
