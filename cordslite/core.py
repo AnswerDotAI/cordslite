@@ -118,8 +118,7 @@ class Channels(list):
 @patch
 async def channels(self:Guild, limit=None):
     data = await self('GET', f'/guilds/{self.id}/channels')
-    if limit: data = data[:limit]
-    return self.coll('Channel', data)
+    return self.coll('Channel', data[:limit])
 
 # %% #1a6cd5b8
 @patch(as_prop=True)
