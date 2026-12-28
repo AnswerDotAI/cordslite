@@ -364,40 +364,36 @@ def decode(self:VoiceClient, pkt):
     fill = [dec.decode(b'', spf) for _ in range(missing)] if missing <= 3 else [silence(missing * spf)]
     pcm = b''.join(fill) + dec.decode(opus, 5760)
     self.last_seq[ssrc] = seq
-    return pcm
+    return uid,pcm
 
 # %% #4fbe2a36
 def _write_silence(fh, n_smpls, chunk=sr * 30):
     for i in range(0, n_smpls, chunk): fh.write(silence(min(chunk, n_smpls - i)))
 
 @patch
-def _get_proc(self:VoiceClient, uid):
-    if uid not in self._rec_procs:
+def _track(self:VoiceClient, uid):
+    if uid not in self._tracks:
         path = str(self._rec_path.with_stem(f'{self._rec_path.stem}_{uid}'))
         p = (ffmpeg.input('pipe:', f='s16le', ar=sr, ac=n_chs).output(path)
             .global_args('-nostats', '-loglevel', 'error').overwrite_output().run_async(pipe_stdin=True))
-        self._rec_procs[uid] = (p, path)
-        self._written[uid] = 0
-    return self._rec_procs[uid][0]
+        self._tracks[uid] = SimpleNamespace(proc=p, path=path, written=0)
+    return self._tracks[uid]
 
 @patch
 async def _recv_audio(self:VoiceClient):
     while self._recording:
         try: pkt = await asyncio.wait_for(self.proto.packets.get(), timeout=0.1)
         except asyncio.TimeoutError: continue
-        if not (pcm := self.decode(pkt)): continue
-
-        ssrc = int.from_bytes(pkt[8:12], 'big')
-        uid = self.ssrc_to_user.get(ssrc)
-        if uid is None: continue
-        p = self._get_proc(uid)
+        if (decoded := self.decode(pkt)) is None: continue
+        uid,pcm = decoded
+        track = self._track(uid)
         pos = int((time.time() - self._rec_start) * sr)
-        behind = pos - self._written[uid]
+        behind = pos - track.written
         if behind > sr // 5:
-            await asyncio.to_thread(_write_silence, p.stdin, behind)
-            self._written[uid] += behind
-        await asyncio.to_thread(p.stdin.write, pcm)
-        self._written[uid] += len(pcm) // (n_chs * 2)
+            await asyncio.to_thread(_write_silence, track.proc.stdin, behind)
+            track.written += behind
+        await asyncio.to_thread(track.proc.stdin.write, pcm)
+        track.written += len(pcm) // (n_chs * 2)
 
 # %% #6b81a166
 @patch
@@ -407,8 +403,7 @@ def start_recording(self:VoiceClient, path='/tmp/recording.mp3'):
     self.decoders = {}
     self.last_seq = {}
     self._rec_path = Path(path)
-    self._rec_procs = {}
-    self._written = {}
+    self._tracks = {}
     self._rec_start = time.time()
     self._recording = True
     self._rec_task = asyncio.create_task(self._recv_audio())
@@ -423,7 +418,7 @@ async def _wait_proc(p, timeout):
 @patch
 async def mix_recording(self:VoiceClient, mix_path=None, timeout=None, **out_kw):
     "Mix the per-speaker files (all session-length, so already aligned) into one recording at `mix_path`; `out_kw` passes ffmpeg output options"
-    inputs = [ffmpeg.input(path) for _,path in self._rec_procs.values()]
+    inputs = [ffmpeg.input(track.path) for track in self._tracks.values()]
     if not inputs: return None
     mixed_path = str(mix_path or self._rec_path.with_stem(f'{self._rec_path.stem}_mixed'))
     out = inputs[0] if len(inputs)==1 else ffmpeg.filter(inputs, 'amix', inputs=len(inputs))
@@ -441,11 +436,11 @@ async def stop_recording(self:VoiceClient, mix=True, mix_path=None, timeout=10):
 
     end = int((time.time() - self._rec_start) * sr)
     speaker_paths = {}
-    for uid, (p, path) in self._rec_procs.items():
-        with suppress(BrokenPipeError, OSError, ValueError): await asyncio.to_thread(_write_silence, p.stdin, end - self._written[uid])
-        with suppress(BrokenPipeError, OSError, ValueError): p.stdin.close()
-        await _wait_proc(p, timeout)
-        speaker_paths[uid] = path
+    for uid,track in self._tracks.items():
+        with suppress(BrokenPipeError, OSError, ValueError): await asyncio.to_thread(_write_silence, track.proc.stdin, end - track.written)
+        with suppress(BrokenPipeError, OSError, ValueError): track.proc.stdin.close()
+        await _wait_proc(track.proc, timeout)
+        speaker_paths[uid] = track.path
 
     mixed_path = await self.mix_recording(mix_path) if mix and speaker_paths else None
     return {'speakers': speaker_paths, 'mixed': mixed_path}
