@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.2.12
+
+### Breaking Changes
+
+- Return the speaker's user ID with decoded voice audio ([#45](https://github.com/AnswerDotAI/cordslite/pull/45)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.2.11
 
 ### New Features
