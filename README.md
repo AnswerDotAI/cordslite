@@ -230,7 +230,6 @@ Run `pip install 'cordslite[voice]'` to join a voice channel, record audio, and 
 ```python
 vch = next(c for c in await gld.channels() if c.type == 2)
 vc = await bot.join_voice(vch)
-await asyncio.wait_for(vc.sess.wait(), 15)
 vc.start_recording(path='/tmp/recording.mp3')
 ```
 

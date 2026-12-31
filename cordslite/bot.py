@@ -20,7 +20,10 @@ class Bot:
         self.gc = GatewayClient(intents, self.dc)
         self.cmds = {}
         self.errors = []
-        self.vc = self._on_err = None
+        self._on_err = None
+
+    @property
+    def vc(self): return self.gc.voice
 
     def cmd(self, f):
         "Register a command handler — function name becomes !name"
@@ -58,12 +61,11 @@ def on_error(self:Bot, f):
 async def join_voice(self:Bot, channel):
     "Join a voice channel and return VoiceClient"
     from cordslite.voice import VoiceClient
-    self.vc = VoiceClient(self.gc, channel.guild_id, channel)
-    await self.vc.join()
-    return self.vc
+    vc = VoiceClient(self.gc, channel.guild_id, channel)
+    await vc.join()
+    return vc
 
 @patch
 async def leave_voice(self:Bot):
     "Leave the current voice channel"
-    if self.vc: await self.vc.leave()
-    self.vc = None
+    if vc := self.vc: await vc.leave()
