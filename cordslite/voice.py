@@ -296,6 +296,7 @@ async def _listen(self:VoiceClient):
 
 @patch
 async def join(self:VoiceClient, debug=False):
+    "Join the channel and wait until the voice session is ready to record or play audio."
     self.debug = debug
     self.running = True
     self.gc.voice = self
@@ -303,10 +304,11 @@ async def join(self:VoiceClient, debug=False):
         try: await self._join()
         except TimeoutError: await self._rejoin()
         await self._open_ws('identify')
+        self._listen_task = asyncio.create_task(self._listen())
+        await asyncio.wait_for(self.sess.wait(), 15)
     except BaseException:
-        await self.disconnect()
+        with suppress(Exception): await self.leave()
         raise
-    self._listen_task = asyncio.create_task(self._listen())
 
 
 # %% #d70ab2e3

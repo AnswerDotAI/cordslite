@@ -2,7 +2,7 @@
 # /// script
 # requires-python = ">=3.12"
 # dependencies = [
-#   "cordslite[voice]>=0.2.9",
+#   "cordslite[voice]>=0.2.13",
 #   "textual>=1.0",
 # ]
 # ///
@@ -15,7 +15,7 @@ Usage:
 Set DISCORD_BOT_TOKEN first; ffmpeg must be on PATH. Browse to a voice channel (occupants shown live), press Enter to join + record, `s` to stop, `m` to toggle mixing, `q` to quit. The input at the bottom is the output path template: {guild}, {channel}, and {ts} are filled in when recording starts.
 """
 
-import asyncio, re, time
+import re, time
 from collections import defaultdict
 from contextlib import suppress
 from datetime import datetime
@@ -127,14 +127,10 @@ class RecorderTUI(App):
     async def record(self, ch):
         if self.vc: return self.status('Already recording — press s to stop first')
         self.status(f'Joining 🔊 {ch.name}…')
-        self.vc = VoiceClient(self.gc, ch.guild_id, ch)
-        try:
-            await self.vc.join()
-            await asyncio.wait_for(self.vc.sess.wait(), 15)
-        except Exception as e:
-            with suppress(Exception): await self.vc.leave()
-            self.vc = None
-            return self.status(f'Join failed: {e!r}')
+        vc = VoiceClient(self.gc, ch.guild_id, ch)
+        try: await vc.join()
+        except Exception as e: return self.status(f'Join failed: {e!r}')
+        self.vc = vc
         path = self.outpath(ch)
         self.vc.start_recording(str(path))
         self.rec_start, self.rec_label = time.monotonic(), f'🔊 {ch.name} → {path}'
