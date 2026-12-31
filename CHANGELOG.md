@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.2.13
+
+### Bug Fixes
+
+- Wait for the voice session before returning from join ([#46](https://github.com/AnswerDotAI/cordslite/pull/46)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.2.12
 
 ### Breaking Changes
